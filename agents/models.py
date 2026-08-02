@@ -45,3 +45,9 @@ class QueryIntent(BaseModel):
         if isinstance(v, str) and v.strip().lower() in ("null", "none", ""):
             return None
         return v
+
+
+class SQLOutput(BaseModel):
+    thought: str = Field(description="Step-by-step reasoning before writing the SQL query")
+    sql: str = Field(description="A valid SQLite SELECT statement only. Never use DROP, DELETE, UPDATE, or INSERT.")
+    explanation: str = Field(description="Plain English explanation of what the SQL retrieves and why")
