@@ -103,3 +103,33 @@ def test_text_to_sql_thought_is_non_empty():
         structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
     ))
     assert len(result["thought"]) > 0
+
+
+from agents.summarizer import summarizer_node
+
+
+def test_summarizer_returns_summary_key():
+    result = summarizer_node(_make_state(
+        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+        explanation="INDIGO leads with ROE of 1.53",
+        approved=True,
+    ))
+    assert "summary" in result
+
+
+def test_summarizer_summary_is_non_empty():
+    result = summarizer_node(_make_state(
+        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+        explanation="INDIGO leads with ROE of 1.53",
+        approved=True,
+    ))
+    assert len(result["summary"]) > 0
+
+
+def test_summarizer_returns_only_summary_key():
+    result = summarizer_node(_make_state(
+        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+        explanation="INDIGO leads with ROE of 1.53",
+        approved=True,
+    ))
+    assert list(result.keys()) == ["summary"]
