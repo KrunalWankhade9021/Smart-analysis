@@ -1,5 +1,6 @@
 from agents.state import AgentState
 from agents.query_understanding import query_understanding_node
+from agents.text_to_sql import text_to_sql_node
 
 
 def test_agent_state_is_typed_dict():
@@ -76,3 +77,29 @@ def test_query_understanding_structured_intent_has_required_fields():
     assert "limit" in intent
     assert "filter" in intent
     assert "time_period" in intent
+
+
+def test_text_to_sql_returns_required_keys():
+    result = text_to_sql_node(_make_state(
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+    ))
+    assert "thought" in result
+    assert "generated_sql" in result
+    assert "sql_valid" in result
+    assert "results" in result
+    assert "explanation" in result
+    assert "error" in result
+
+
+def test_text_to_sql_sql_is_select_statement():
+    result = text_to_sql_node(_make_state(
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+    ))
+    assert result["generated_sql"].strip().upper().startswith("SELECT")
+
+
+def test_text_to_sql_thought_is_non_empty():
+    result = text_to_sql_node(_make_state(
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+    ))
+    assert len(result["thought"]) > 0
