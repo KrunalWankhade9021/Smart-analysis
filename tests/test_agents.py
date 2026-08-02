@@ -133,3 +133,32 @@ def test_summarizer_returns_only_summary_key():
         approved=True,
     ))
     assert list(result.keys()) == ["summary"]
+
+
+from agents.graph import run_pipeline
+
+
+def test_run_pipeline_returns_agent_state():
+    result = run_pipeline("Give me top 5 stocks by ROE")
+    assert isinstance(result, dict)
+
+
+def test_run_pipeline_has_summary():
+    result = run_pipeline("Give me top 5 stocks by ROE")
+    assert "summary" in result
+    assert len(result["summary"]) > 0
+
+
+def test_run_pipeline_has_generated_sql():
+    result = run_pipeline("Give me top 5 stocks by ROE")
+    assert result["generated_sql"].strip().upper().startswith("SELECT")
+
+
+def test_run_pipeline_has_thought():
+    result = run_pipeline("Give me top 5 stocks by ROE")
+    assert len(result["thought"]) > 0
+
+
+def test_run_pipeline_has_structured_intent():
+    result = run_pipeline("Give me top 5 stocks by ROE")
+    assert result["structured_intent"]["metric"] == "roe_ttm"
