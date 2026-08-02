@@ -1,10 +1,11 @@
 import pytest
+import sqlite3
 from unittest.mock import patch, MagicMock
 
 from agents.state import AgentState
-from agents.models import QueryIntent
+from agents.models import QueryIntent, SQLOutput
 from agents.query_understanding import query_understanding_node
-from agents.text_to_sql import text_to_sql_node
+from agents.text_to_sql import text_to_sql_node, _is_safe_sql
 from agents.summarizer import summarizer_node
 from agents.graph import run_pipeline, ask_clarification_node
 
@@ -92,6 +93,30 @@ def test_query_intent_clarification_mode():
     assert len(intent.clarification_question) > 0
 
 
+# ── SQLOutput Pydantic model ──────────────────────────────────────────────────
+
+def test_sql_output_valid_construction():
+    output = SQLOutput(
+        thought="I need to query the stocks table ordered by roe_ttm descending.",
+        sql="SELECT symbol, sector, roe_ttm FROM stocks ORDER BY roe_ttm DESC LIMIT 5",
+        explanation="Returns top 5 stocks by trailing twelve month ROE.",
+    )
+    assert output.thought != ""
+    assert output.sql.strip().upper().startswith("SELECT")
+    assert output.explanation != ""
+
+
+def test_sql_output_all_fields_are_strings():
+    output = SQLOutput(
+        thought="reasoning here",
+        sql="SELECT symbol FROM stocks LIMIT 1",
+        explanation="explanation here",
+    )
+    assert isinstance(output.thought, str)
+    assert isinstance(output.sql, str)
+    assert isinstance(output.explanation, str)
+
+
 # ── Agent 1: Query Understanding (mocked LLM) ─────────────────────────────────
 
 def test_query_understanding_returns_required_keys():
@@ -139,32 +164,155 @@ def test_query_understanding_ambiguous_query_needs_clarification():
     assert len(result["clarification_question"]) > 0
 
 
-# ── Agent 2: Text-to-SQL (stub) ───────────────────────────────────────────────
+# ── SQL safety validator ──────────────────────────────────────────────────────
+
+def test_is_safe_sql_accepts_select():
+    assert _is_safe_sql("SELECT symbol FROM stocks LIMIT 5") is True
+
+
+def test_is_safe_sql_accepts_select_with_leading_whitespace():
+    assert _is_safe_sql("  SELECT symbol FROM stocks") is True
+
+
+def test_is_safe_sql_rejects_drop():
+    assert _is_safe_sql("DROP TABLE stocks") is False
+
+
+def test_is_safe_sql_rejects_delete():
+    assert _is_safe_sql("DELETE FROM stocks WHERE 1=1") is False
+
+
+def test_is_safe_sql_rejects_insert():
+    assert _is_safe_sql("INSERT INTO stocks VALUES (1)") is False
+
+
+def test_is_safe_sql_rejects_update():
+    assert _is_safe_sql("UPDATE stocks SET roe_ttm = 0") is False
+
+
+# ── Agent 2: Text-to-SQL (real LLM) ──────────────────────────────────────────
+
+def _make_sql_output(sql="SELECT symbol, sector, roe_ttm FROM stocks ORDER BY roe_ttm DESC LIMIT 5") -> SQLOutput:
+    return SQLOutput(
+        thought="I need to rank stocks by roe_ttm from the stocks table.",
+        sql=sql,
+        explanation="Returns top 5 stocks by ROE.",
+    )
+
+
+def _patch_sql_llm(output: SQLOutput):
+    """Patches ChatGroq in text_to_sql to return a fixed SQLOutput."""
+    mock_groq = MagicMock()
+    mock_groq.with_structured_output.return_value.invoke.return_value = output
+    return patch("agents.text_to_sql.ChatGroq", return_value=mock_groq)
+
 
 def test_text_to_sql_returns_required_keys():
-    result = text_to_sql_node(_make_state(
-        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
-    ))
-    assert "thought" in result
-    assert "generated_sql" in result
-    assert "sql_valid" in result
-    assert "results" in result
-    assert "explanation" in result
-    assert "error" in result
+    with _patch_sql_llm(_make_sql_output()):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+    assert set(result.keys()) == {"thought", "generated_sql", "sql_valid", "results", "explanation", "error"}
 
 
-def test_text_to_sql_sql_is_select_statement():
-    result = text_to_sql_node(_make_state(
-        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
-    ))
+def test_text_to_sql_sql_starts_with_select():
+    with _patch_sql_llm(_make_sql_output()):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
     assert result["generated_sql"].strip().upper().startswith("SELECT")
 
 
 def test_text_to_sql_thought_is_non_empty():
-    result = text_to_sql_node(_make_state(
-        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
-    ))
+    with _patch_sql_llm(_make_sql_output()):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
     assert len(result["thought"]) > 0
+
+
+def test_text_to_sql_sql_valid_is_true_on_success():
+    with _patch_sql_llm(_make_sql_output()):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+    assert result["sql_valid"] is True
+    assert result["error"] is None
+
+
+def test_text_to_sql_results_is_non_empty():
+    with _patch_sql_llm(_make_sql_output()):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+    assert len(result["results"]) > 0
+
+
+def test_text_to_sql_rejects_non_select_sql():
+    drop_output = _make_sql_output(sql="DROP TABLE stocks")
+    with _patch_sql_llm(drop_output):
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+    assert result["sql_valid"] is False
+    assert result["error"] is not None
+    assert result["results"] == ""
+
+
+def test_text_to_sql_retries_on_db_error():
+    good_output = _make_sql_output()
+    call_count = {"n": 0}
+
+    def side_effect(messages):
+        call_count["n"] += 1
+        return good_output
+
+    mock_groq = MagicMock()
+    mock_groq.with_structured_output.return_value.invoke.side_effect = side_effect
+
+    with patch("agents.text_to_sql.ChatGroq", return_value=mock_groq), \
+         patch("agents.text_to_sql.sqlite3.connect") as mock_connect:
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.side_effect = [
+            sqlite3.OperationalError("no such column: roe_ttm"),
+            [("INDIGO", "Industrials", 1.53)],
+        ]
+        mock_cursor.description = [("symbol",), ("sector",), ("roe_ttm",)]
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value = mock_cursor
+        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
+
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+
+    assert call_count["n"] == 2
+
+
+def test_text_to_sql_sets_error_after_two_failures():
+    bad_output = _make_sql_output(sql="SELECT nonexistent_col FROM stocks LIMIT 5")
+
+    mock_groq = MagicMock()
+    mock_groq.with_structured_output.return_value.invoke.return_value = bad_output
+
+    with patch("agents.text_to_sql.ChatGroq", return_value=mock_groq), \
+         patch("agents.text_to_sql.sqlite3.connect") as mock_connect:
+        mock_cursor = MagicMock()
+        mock_cursor.fetchall.side_effect = sqlite3.OperationalError("no such column: nonexistent_col")
+        mock_cursor.description = []
+        mock_conn = MagicMock()
+        mock_conn.execute.return_value = mock_cursor
+        mock_connect.return_value.__enter__ = MagicMock(return_value=mock_conn)
+        mock_connect.return_value.__exit__ = MagicMock(return_value=False)
+
+        result = text_to_sql_node(_make_state(
+            structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+        ))
+
+    assert result["sql_valid"] is False
+    assert result["error"] is not None
+    assert result["results"] == ""
 
 
 # ── Agent 3: Summarizer (stub) ────────────────────────────────────────────────
@@ -319,3 +467,22 @@ def test_graph_routes_through_clarification_loop():
 
     assert call_count["n"] == 2
     assert result["structured_intent"]["metric"] == "roe_ttm"
+
+
+@pytest.mark.integration
+def test_text_to_sql_real_llm_top5_roe():
+    """Calls real Groq API and real SQLite — requires GROQ_API_KEY in .env"""
+    import os
+    from dotenv import load_dotenv
+    load_dotenv()
+    if not os.getenv("GROQ_API_KEY"):
+        pytest.skip("GROQ_API_KEY not set")
+
+    result = text_to_sql_node(_make_state(
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"}
+    ))
+
+    assert result["sql_valid"] is True
+    assert result["error"] is None
+    assert "roe_ttm" in result["generated_sql"].lower()
+    assert len(result["results"].strip().splitlines()) == 5
