@@ -77,7 +77,7 @@ def run_pipeline_for_query(user_query: str):
 
     # ── Agent 3 ───────────────────────────────────────────────────────────────
     print("\n" + "="*60)
-    print("AGENT 3 — Summarizer (Stub)")
+    print("AGENT 3 — Summarizer (Real LLM)")
     print("="*60)
 
     agent3_output = summarizer_node(state)

@@ -3,7 +3,7 @@ import sqlite3
 from unittest.mock import patch, MagicMock
 
 from agents.state import AgentState
-from agents.models import QueryIntent, SQLOutput
+from agents.models import QueryIntent, SQLOutput, SummaryOutput
 from agents.query_understanding import query_understanding_node
 from agents.text_to_sql import text_to_sql_node, _is_safe_sql
 from agents.summarizer import summarizer_node
@@ -36,7 +36,7 @@ def _make_state(**overrides) -> AgentState:
 def _mock_clear_intent() -> QueryIntent:
     return QueryIntent(
         metric="roe_ttm", filter=None, limit=5, time_period="current",
-        needs_clarification=False, clarification_question="",
+        sort_order="DESC", needs_clarification=False, clarification_question="",
     )
 
 
@@ -141,6 +141,70 @@ def test_query_understanding_structured_intent_has_all_fields():
     assert "filter" in intent
     assert "limit" in intent
     assert "time_period" in intent
+    assert "sort_order" in intent
+
+
+def test_query_understanding_sort_order_defaults_to_desc():
+    with _patch_llm(_mock_clear_intent()):
+        result = query_understanding_node(_make_state())
+    assert result["structured_intent"]["sort_order"] == "DESC"
+
+
+def test_query_understanding_sort_order_asc_for_lowest():
+    asc_intent = QueryIntent(
+        metric="pe_ttm", filter=None, limit=5, time_period="current",
+        sort_order="ASC", needs_clarification=False, clarification_question="",
+    )
+    with _patch_llm(asc_intent):
+        result = query_understanding_node(_make_state(user_query="show me stocks with lowest PE ratio"))
+    assert result["structured_intent"]["sort_order"] == "ASC"
+
+
+def test_query_understanding_flags_year_out_of_range():
+    out_of_range = QueryIntent(
+        metric="roe", filter=None, limit=5, time_period="2019",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Our database only has data from 2021 to 2025. Which year would you like?",
+    )
+    with _patch_llm(out_of_range):
+        result = query_understanding_node(_make_state(user_query="give me ROE data for 2019"))
+    assert result["needs_clarification"] is True
+    assert "2021" in result["clarification_question"]
+
+
+def test_query_understanding_flags_multi_year_request():
+    multi_year = QueryIntent(
+        metric="roe_ttm", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Our database only has data from 2021 to 2025 (5 years). Would you like the 5-year average (roe_5y_avg) instead?",
+    )
+    with _patch_llm(multi_year):
+        result = query_understanding_node(_make_state(user_query="top stocks by last 7 year avg ROE"))
+    assert result["needs_clarification"] is True
+    assert "5" in result["clarification_question"]
+
+
+def test_query_understanding_flags_unavailable_metric():
+    unavailable = QueryIntent(
+        metric="", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="We don't have dividend yield data. Available metrics include ROE, ROCE, P/E, Beta.",
+    )
+    with _patch_llm(unavailable):
+        result = query_understanding_node(_make_state(user_query="show me stocks with highest dividend yield"))
+    assert result["needs_clarification"] is True
+    assert len(result["clarification_question"]) > 0
+
+
+def test_query_understanding_flags_multiple_metrics():
+    multi_metric = QueryIntent(
+        metric="", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Which metric should I rank by first — ROE or P/E?",
+    )
+    with _patch_llm(multi_metric):
+        result = query_understanding_node(_make_state(user_query="stocks with high ROE and low PE"))
+    assert result["needs_clarification"] is True
 
 
 def test_query_understanding_clear_query_no_clarification():
@@ -162,6 +226,19 @@ def test_query_understanding_ambiguous_query_needs_clarification():
         result = query_understanding_node(_make_state(user_query="show me good stocks"))
     assert result["needs_clarification"] is True
     assert len(result["clarification_question"]) > 0
+
+
+# ── SummaryOutput Pydantic model ─────────────────────────────────────────────
+
+def test_summary_output_valid_construction():
+    output = SummaryOutput(summary="INDIGO leads with ROE of 153%.")
+    assert isinstance(output.summary, str)
+    assert len(output.summary) > 0
+
+
+def test_summary_output_empty_string_allowed():
+    output = SummaryOutput(summary="")
+    assert output.summary == ""
 
 
 # ── SQL safety validator ──────────────────────────────────────────────────────
@@ -315,33 +392,103 @@ def test_text_to_sql_sets_error_after_two_failures():
     assert result["results"] == ""
 
 
-# ── Agent 3: Summarizer (stub) ────────────────────────────────────────────────
+# ── Agent 3: Summarizer (real LLM) ───────────────────────────────────────────
+
+def _make_summary_output(text="INDIGO leads with ROE of 153%.") -> SummaryOutput:
+    return SummaryOutput(summary=text)
+
+
+def _patch_summarizer_llm(output: SummaryOutput):
+    """Patches ChatGroq in summarizer to return a fixed SummaryOutput."""
+    mock_groq = MagicMock()
+    mock_groq.with_structured_output.return_value.invoke.return_value = output
+    return patch("agents.summarizer.ChatGroq", return_value=mock_groq)
+
 
 def test_summarizer_returns_summary_key():
-    result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
-    ))
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
     assert "summary" in result
 
 
+def test_summarizer_returns_only_summary_key():
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+    assert list(result.keys()) == ["summary"]
+
+
 def test_summarizer_summary_is_non_empty():
-    result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
-    ))
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
     assert len(result["summary"]) > 0
 
 
-def test_summarizer_returns_only_summary_key():
+def test_summarizer_skips_llm_when_sql_invalid():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        result = summarizer_node(_make_state(
+            sql_valid=False,
+            error="no such column: bad_col",
+            results="",
+        ))
+    mock_groq_cls.assert_not_called()
+    assert "bad_col" in result["summary"]
+
+
+def test_summarizer_skips_llm_when_results_empty():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="",
+            explanation="",
+        ))
+    mock_groq_cls.assert_not_called()
+    assert "No stocks matched" in result["summary"]
+
+
+def test_summarizer_uses_error_message_when_sql_invalid():
     result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
+        sql_valid=False,
+        error="table stocks_bad does not exist",
+        results="",
     ))
-    assert list(result.keys()) == ["summary"]
+    assert "stocks_bad does not exist" in result["summary"]
+
+
+def test_summarizer_fallback_on_empty_llm_response():
+    with _patch_summarizer_llm(_make_summary_output(text="")):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+    assert "INDIGO" in result["summary"]
+
+
+def test_summarizer_calls_llm_when_state_is_valid():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        mock_llm = MagicMock()
+        mock_llm.with_structured_output.return_value.invoke.return_value = _make_summary_output()
+        mock_groq_cls.return_value = mock_llm
+
+        summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+
+    mock_groq_cls.assert_called_once()
 
 
 # ── Full pipeline (mocked LLM) ────────────────────────────────────────────────
@@ -486,3 +633,30 @@ def test_text_to_sql_real_llm_top5_roe():
     assert result["error"] is None
     assert "roe_ttm" in result["generated_sql"].lower()
     assert len(result["results"].strip().splitlines()) == 5
+
+
+@pytest.mark.integration
+def test_summarizer_real_llm_produces_summary():
+    """Calls real Groq API — requires GROQ_API_KEY in .env"""
+    import os
+    from dotenv import load_dotenv
+    load_dotenv()
+    if not os.getenv("GROQ_API_KEY"):
+        pytest.skip("GROQ_API_KEY not set")
+
+    result = summarizer_node(_make_state(
+        sql_valid=True,
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"},
+        results=(
+            "symbol=INDIGO, sector=Industrials, roe_ttm=1.53\n"
+            "symbol=HINDZINC, sector=Basic Materials, roe_ttm=0.95\n"
+            "symbol=SCHNEIDER, sector=Industrials, roe_ttm=0.65\n"
+            "symbol=ASHOKA, sector=Industrials, roe_ttm=0.55\n"
+            "symbol=DIXON, sector=Technology, roe_ttm=0.46"
+        ),
+        explanation="Top 5 stocks by Return on Equity (TTM).",
+    ))
+
+    assert len(result["summary"]) > 0
+    assert "roe_ttm" not in result["summary"].lower()
+    assert any(sym in result["summary"] for sym in ["INDIGO", "HINDZINC", "SCHNEIDER", "ASHOKA", "DIXON"])
