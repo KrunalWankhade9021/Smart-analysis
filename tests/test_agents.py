@@ -328,33 +328,103 @@ def test_text_to_sql_sets_error_after_two_failures():
     assert result["results"] == ""
 
 
-# ── Agent 3: Summarizer (stub) ────────────────────────────────────────────────
+# ── Agent 3: Summarizer (real LLM) ───────────────────────────────────────────
+
+def _make_summary_output(text="INDIGO leads with ROE of 153%.") -> SummaryOutput:
+    return SummaryOutput(summary=text)
+
+
+def _patch_summarizer_llm(output: SummaryOutput):
+    """Patches ChatGroq in summarizer to return a fixed SummaryOutput."""
+    mock_groq = MagicMock()
+    mock_groq.with_structured_output.return_value.invoke.return_value = output
+    return patch("agents.summarizer.ChatGroq", return_value=mock_groq)
+
 
 def test_summarizer_returns_summary_key():
-    result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
-    ))
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
     assert "summary" in result
 
 
+def test_summarizer_returns_only_summary_key():
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+    assert list(result.keys()) == ["summary"]
+
+
 def test_summarizer_summary_is_non_empty():
-    result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
-    ))
+    with _patch_summarizer_llm(_make_summary_output()):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
     assert len(result["summary"]) > 0
 
 
-def test_summarizer_returns_only_summary_key():
+def test_summarizer_skips_llm_when_sql_invalid():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        result = summarizer_node(_make_state(
+            sql_valid=False,
+            error="no such column: bad_col",
+            results="",
+        ))
+    mock_groq_cls.assert_not_called()
+    assert "bad_col" in result["summary"]
+
+
+def test_summarizer_skips_llm_when_results_empty():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="",
+            explanation="",
+        ))
+    mock_groq_cls.assert_not_called()
+    assert "No stocks matched" in result["summary"]
+
+
+def test_summarizer_uses_error_message_when_sql_invalid():
     result = summarizer_node(_make_state(
-        results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
-        explanation="INDIGO leads with ROE of 1.53",
-        approved=True,
+        sql_valid=False,
+        error="table stocks_bad does not exist",
+        results="",
     ))
-    assert list(result.keys()) == ["summary"]
+    assert "stocks_bad does not exist" in result["summary"]
+
+
+def test_summarizer_fallback_on_empty_llm_response():
+    with _patch_summarizer_llm(_make_summary_output(text="")):
+        result = summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+    assert "INDIGO" in result["summary"]
+
+
+def test_summarizer_calls_llm_when_state_is_valid():
+    with patch("agents.summarizer.ChatGroq") as mock_groq_cls:
+        mock_llm = MagicMock()
+        mock_llm.with_structured_output.return_value.invoke.return_value = _make_summary_output()
+        mock_groq_cls.return_value = mock_llm
+
+        summarizer_node(_make_state(
+            sql_valid=True,
+            results="symbol=INDIGO, sector=Industrials, roe_ttm=1.53",
+            explanation="Top stocks by ROE.",
+        ))
+
+    mock_groq_cls.assert_called_once()
 
 
 # ── Full pipeline (mocked LLM) ────────────────────────────────────────────────
@@ -499,3 +569,30 @@ def test_text_to_sql_real_llm_top5_roe():
     assert result["error"] is None
     assert "roe_ttm" in result["generated_sql"].lower()
     assert len(result["results"].strip().splitlines()) == 5
+
+
+@pytest.mark.integration
+def test_summarizer_real_llm_produces_summary():
+    """Calls real Groq API — requires GROQ_API_KEY in .env"""
+    import os
+    from dotenv import load_dotenv
+    load_dotenv()
+    if not os.getenv("GROQ_API_KEY"):
+        pytest.skip("GROQ_API_KEY not set")
+
+    result = summarizer_node(_make_state(
+        sql_valid=True,
+        structured_intent={"metric": "roe_ttm", "filter": None, "limit": 5, "time_period": "current"},
+        results=(
+            "symbol=INDIGO, sector=Industrials, roe_ttm=1.53\n"
+            "symbol=HINDZINC, sector=Basic Materials, roe_ttm=0.95\n"
+            "symbol=SCHNEIDER, sector=Industrials, roe_ttm=0.65\n"
+            "symbol=ASHOKA, sector=Industrials, roe_ttm=0.55\n"
+            "symbol=DIXON, sector=Technology, roe_ttm=0.46"
+        ),
+        explanation="Top 5 stocks by Return on Equity (TTM).",
+    ))
+
+    assert len(result["summary"]) > 0
+    assert "roe_ttm" not in result["summary"].lower()
+    assert any(sym in result["summary"] for sym in ["INDIGO", "HINDZINC", "SCHNEIDER", "ASHOKA", "DIXON"])
