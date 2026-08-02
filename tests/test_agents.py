@@ -1,6 +1,7 @@
 from agents.state import AgentState
 from agents.query_understanding import query_understanding_node
 from agents.text_to_sql import text_to_sql_node
+from agents.models import QueryIntent
 
 
 def test_agent_state_is_typed_dict():
@@ -162,3 +163,44 @@ def test_run_pipeline_has_thought():
 def test_run_pipeline_has_structured_intent():
     result = run_pipeline("Give me top 5 stocks by ROE")
     assert result["structured_intent"]["metric"] == "roe_ttm"
+
+
+# ── Task 1: QueryIntent Pydantic model ───────────────────────────────────────
+
+def test_query_intent_valid_construction():
+    intent = QueryIntent(
+        metric="roe_ttm",
+        filter=None,
+        limit=5,
+        time_period="current",
+        needs_clarification=False,
+        clarification_question="",
+    )
+    assert intent.metric == "roe_ttm"
+    assert intent.limit == 5
+    assert intent.needs_clarification is False
+
+
+def test_query_intent_with_filter():
+    intent = QueryIntent(
+        metric="beta",
+        filter="sector = 'Technology'",
+        limit=10,
+        time_period="current",
+        needs_clarification=False,
+        clarification_question="",
+    )
+    assert intent.filter == "sector = 'Technology'"
+
+
+def test_query_intent_clarification_mode():
+    intent = QueryIntent(
+        metric="",
+        filter=None,
+        limit=5,
+        time_period="current",
+        needs_clarification=True,
+        clarification_question="What metric would you like to rank by — ROE, P/E, or Beta?",
+    )
+    assert intent.needs_clarification is True
+    assert len(intent.clarification_question) > 0
