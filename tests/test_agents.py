@@ -3,7 +3,7 @@ import sqlite3
 from unittest.mock import patch, MagicMock
 
 from agents.state import AgentState
-from agents.models import QueryIntent, SQLOutput
+from agents.models import QueryIntent, SQLOutput, SummaryOutput
 from agents.query_understanding import query_understanding_node
 from agents.text_to_sql import text_to_sql_node, _is_safe_sql
 from agents.summarizer import summarizer_node
@@ -162,6 +162,19 @@ def test_query_understanding_ambiguous_query_needs_clarification():
         result = query_understanding_node(_make_state(user_query="show me good stocks"))
     assert result["needs_clarification"] is True
     assert len(result["clarification_question"]) > 0
+
+
+# ── SummaryOutput Pydantic model ─────────────────────────────────────────────
+
+def test_summary_output_valid_construction():
+    output = SummaryOutput(summary="INDIGO leads with ROE of 153%.")
+    assert isinstance(output.summary, str)
+    assert len(output.summary) > 0
+
+
+def test_summary_output_empty_string_allowed():
+    output = SummaryOutput(summary="")
+    assert output.summary == ""
 
 
 # ── SQL safety validator ──────────────────────────────────────────────────────

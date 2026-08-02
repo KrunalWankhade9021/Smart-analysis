@@ -51,3 +51,7 @@ class SQLOutput(BaseModel):
     thought: str = Field(description="Step-by-step reasoning before writing the SQL query")
     sql: str = Field(description="A valid SQLite SELECT statement only. Never use DROP, DELETE, UPDATE, or INSERT.")
     explanation: str = Field(description="Plain English explanation of what the SQL retrieves and why")
+
+
+class SummaryOutput(BaseModel):
+    summary: str = Field(description="A concise human-readable summary of the stock analysis results, under 150 words")
