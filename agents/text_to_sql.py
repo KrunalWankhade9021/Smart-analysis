@@ -23,7 +23,7 @@ SYSTEM_PROMPT = (
     "- If time_period is a year like '2023', query 'stock_metrics' table filtered by year = 2023 "
     "using columns roe, roce, roa, pbv, pe, de\n"
     "- Always apply the filter in the WHERE clause if provided\n"
-    "- Always ORDER BY the metric DESC and LIMIT to the specified number\n"
+    "- ORDER BY the metric using the sort_order from the intent (ASC or DESC) and LIMIT to the specified number\n"
     "- Only write SELECT statements. Never use DROP, DELETE, UPDATE, or INSERT.\n"
     "- Reason step by step before writing SQL\n\n"
     "Respond ONLY with a valid JSON object with these exact keys: "
@@ -75,7 +75,8 @@ def text_to_sql_node(state: AgentState) -> dict:
         f"  metric: {intent.get('metric')}\n"
         f"  filter: {intent.get('filter')}\n"
         f"  limit: {intent.get('limit')}\n"
-        f"  time_period: {intent.get('time_period')}\n\n"
+        f"  time_period: {intent.get('time_period')}\n"
+        f"  sort_order: {intent.get('sort_order', 'DESC')}\n\n"
         f"Generate the SQL SELECT statement."
     )
 

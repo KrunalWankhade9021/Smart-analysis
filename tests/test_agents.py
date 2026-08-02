@@ -36,7 +36,7 @@ def _make_state(**overrides) -> AgentState:
 def _mock_clear_intent() -> QueryIntent:
     return QueryIntent(
         metric="roe_ttm", filter=None, limit=5, time_period="current",
-        needs_clarification=False, clarification_question="",
+        sort_order="DESC", needs_clarification=False, clarification_question="",
     )
 
 
@@ -141,6 +141,70 @@ def test_query_understanding_structured_intent_has_all_fields():
     assert "filter" in intent
     assert "limit" in intent
     assert "time_period" in intent
+    assert "sort_order" in intent
+
+
+def test_query_understanding_sort_order_defaults_to_desc():
+    with _patch_llm(_mock_clear_intent()):
+        result = query_understanding_node(_make_state())
+    assert result["structured_intent"]["sort_order"] == "DESC"
+
+
+def test_query_understanding_sort_order_asc_for_lowest():
+    asc_intent = QueryIntent(
+        metric="pe_ttm", filter=None, limit=5, time_period="current",
+        sort_order="ASC", needs_clarification=False, clarification_question="",
+    )
+    with _patch_llm(asc_intent):
+        result = query_understanding_node(_make_state(user_query="show me stocks with lowest PE ratio"))
+    assert result["structured_intent"]["sort_order"] == "ASC"
+
+
+def test_query_understanding_flags_year_out_of_range():
+    out_of_range = QueryIntent(
+        metric="roe", filter=None, limit=5, time_period="2019",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Our database only has data from 2021 to 2025. Which year would you like?",
+    )
+    with _patch_llm(out_of_range):
+        result = query_understanding_node(_make_state(user_query="give me ROE data for 2019"))
+    assert result["needs_clarification"] is True
+    assert "2021" in result["clarification_question"]
+
+
+def test_query_understanding_flags_multi_year_request():
+    multi_year = QueryIntent(
+        metric="roe_ttm", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Our database only has data from 2021 to 2025 (5 years). Would you like the 5-year average (roe_5y_avg) instead?",
+    )
+    with _patch_llm(multi_year):
+        result = query_understanding_node(_make_state(user_query="top stocks by last 7 year avg ROE"))
+    assert result["needs_clarification"] is True
+    assert "5" in result["clarification_question"]
+
+
+def test_query_understanding_flags_unavailable_metric():
+    unavailable = QueryIntent(
+        metric="", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="We don't have dividend yield data. Available metrics include ROE, ROCE, P/E, Beta.",
+    )
+    with _patch_llm(unavailable):
+        result = query_understanding_node(_make_state(user_query="show me stocks with highest dividend yield"))
+    assert result["needs_clarification"] is True
+    assert len(result["clarification_question"]) > 0
+
+
+def test_query_understanding_flags_multiple_metrics():
+    multi_metric = QueryIntent(
+        metric="", filter=None, limit=5, time_period="current",
+        sort_order="DESC", needs_clarification=True,
+        clarification_question="Which metric should I rank by first — ROE or P/E?",
+    )
+    with _patch_llm(multi_metric):
+        result = query_understanding_node(_make_state(user_query="stocks with high ROE and low PE"))
+    assert result["needs_clarification"] is True
 
 
 def test_query_understanding_clear_query_no_clarification():

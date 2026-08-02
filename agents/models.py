@@ -18,12 +18,23 @@ class QueryIntent(BaseModel):
         default="current",
         description="'current' for TTM metrics, or a year string '2021', '2022', '2023', '2024', '2025' for historical."
     )
+    sort_order: str = Field(
+        default="DESC",
+        description="'DESC' for highest first (default), 'ASC' for lowest first. Use ASC when user says 'lowest', 'cheapest', 'least', 'minimum', 'most undervalued'."
+    )
     needs_clarification: bool = Field(
         description="Boolean true if the query is ambiguous or missing a key metric, false if intent is clear."
     )
     clarification_question: str = Field(
         description="A specific focused question to ask the user if needs_clarification is true. Empty string if needs_clarification is false."
     )
+
+    @field_validator("sort_order", mode="before")
+    @classmethod
+    def coerce_sort_order(cls, v):
+        if isinstance(v, str) and v.strip().upper() in ("ASC", "DESC"):
+            return v.strip().upper()
+        return "DESC"
 
     @field_validator("needs_clarification", mode="before")
     @classmethod
