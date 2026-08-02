@@ -19,8 +19,11 @@ SYSTEM_PROMPT = (
     "- time_period is 'current' unless the user specifies a year between 2021 and 2025\n"
     "- limit defaults to 5 unless the user specifies a different number\n"
     "- if the query is vague (e.g. 'good stocks', 'safe stocks') or missing a clear metric, "
-    "set needs_clarification=True and write a specific, focused clarification question\n"
-    "- if needs_clarification is False, clarification_question must be an empty string"
+    "set needs_clarification to true and write a specific, focused clarification question\n"
+    "- if needs_clarification is false, clarification_question must be an empty string\n\n"
+    "Respond ONLY with a valid JSON object with these exact keys: "
+    "metric (string), filter (string or null), limit (integer), time_period (string), "
+    "needs_clarification (boolean), clarification_question (string)."
 )
 
 
@@ -34,7 +37,7 @@ def _build_llm() -> ChatGroq:
 
 def query_understanding_node(state: AgentState) -> dict:
     llm = _build_llm()
-    structured_llm = llm.with_structured_output(QueryIntent)
+    structured_llm = llm.with_structured_output(QueryIntent, method="json_mode")
 
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
@@ -44,7 +47,7 @@ def query_understanding_node(state: AgentState) -> dict:
         )),
     ]
 
-    result: QueryIntent = structured_llm.invoke(messages)
+    result: QueryIntent = structured_llm.invoke(messages)  # type: ignore[assignment]
 
     return {
         "structured_intent": {
