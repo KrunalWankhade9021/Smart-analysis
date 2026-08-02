@@ -20,15 +20,37 @@ def _get_table_schema() -> str:
     )
 
 
+def ask_clarification_node(state: AgentState) -> dict:
+    print(f"\nAgent needs clarification: {state['clarification_question']}")
+    user_answer = input("Your answer: ").strip()
+    return {
+        "user_query": f"{state['user_query']} | clarification: {user_answer}",
+        "needs_clarification": False,
+    }
+
+
+def _route_after_query_understanding(state: AgentState) -> str:
+    return "ask_clarification" if state["needs_clarification"] else "text_to_sql"
+
+
 def build_graph():
     graph = StateGraph(AgentState)
 
     graph.add_node("query_understanding", query_understanding_node)
+    graph.add_node("ask_clarification", ask_clarification_node)
     graph.add_node("text_to_sql", text_to_sql_node)
     graph.add_node("summarizer", summarizer_node)
 
     graph.add_edge(START, "query_understanding")
-    graph.add_edge("query_understanding", "text_to_sql")
+    graph.add_conditional_edges(
+        "query_understanding",
+        _route_after_query_understanding,
+        {
+            "ask_clarification": "ask_clarification",
+            "text_to_sql": "text_to_sql",
+        },
+    )
+    graph.add_edge("ask_clarification", "query_understanding")
     graph.add_edge("text_to_sql", "summarizer")
     graph.add_edge("summarizer", END)
 

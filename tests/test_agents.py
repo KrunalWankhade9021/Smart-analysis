@@ -6,7 +6,7 @@ from agents.models import QueryIntent
 from agents.query_understanding import query_understanding_node
 from agents.text_to_sql import text_to_sql_node
 from agents.summarizer import summarizer_node
-from agents.graph import run_pipeline
+from agents.graph import run_pipeline, ask_clarification_node
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -266,3 +266,56 @@ def test_query_understanding_real_llm_ambiguous_query():
 
     assert result["needs_clarification"] is True
     assert len(result["clarification_question"]) > 0
+
+
+# ── Task 3: Clarification node + conditional edge ─────────────────────────────
+
+def test_ask_clarification_node_updates_query():
+    state = _make_state(
+        clarification_question="What metric would you like — ROE, P/E, or Beta?",
+        needs_clarification=True,
+    )
+    with patch("builtins.input", return_value="ROE please"):
+        result = ask_clarification_node(state)
+
+    assert "clarification: ROE please" in result["user_query"]
+    assert result["needs_clarification"] is False
+
+
+def test_ask_clarification_node_returns_only_its_fields():
+    state = _make_state(
+        clarification_question="What metric?",
+        needs_clarification=True,
+    )
+    with patch("builtins.input", return_value="ROE"):
+        result = ask_clarification_node(state)
+
+    assert set(result.keys()) == {"user_query", "needs_clarification"}
+
+
+def test_graph_routes_through_clarification_loop():
+    ambiguous = QueryIntent(
+        metric="", filter=None, limit=5, time_period="current",
+        needs_clarification=True,
+        clarification_question="What metric would you like to rank by?",
+    )
+    clear = QueryIntent(
+        metric="roe_ttm", filter=None, limit=5, time_period="current",
+        needs_clarification=False, clarification_question="",
+    )
+    call_count = {"n": 0}
+
+    def side_effect(messages):
+        call_count["n"] += 1
+        return ambiguous if call_count["n"] == 1 else clear
+
+    with patch("agents.query_understanding.ChatGroq") as mock_groq_cls, \
+         patch("builtins.input", return_value="ROE"):
+        mock_llm = MagicMock()
+        mock_llm.with_structured_output.return_value.invoke.side_effect = side_effect
+        mock_groq_cls.return_value = mock_llm
+
+        result = run_pipeline("show me good stocks")
+
+    assert call_count["n"] == 2
+    assert result["structured_intent"]["metric"] == "roe_ttm"
