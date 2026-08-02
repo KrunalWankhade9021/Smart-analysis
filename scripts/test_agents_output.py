@@ -52,7 +52,7 @@ state.update(agent1_output)
 # ── Agent 2 ───────────────────────────────────────────────────────────────────
 
 print("\n" + "="*60)
-print("AGENT 2 — Text-to-SQL (Stub)")
+print("AGENT 2 — Text-to-SQL (Real LLM)")
 print("="*60)
 print(f"Input structured_intent: {state['structured_intent']}\n")
 
